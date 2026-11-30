@@ -1,0 +1,44 @@
+#!/bin/sh
+set -eu
+DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
+URL="http://127.0.0.1:${STUDIO_VOICE_PORT:-7470}/health"
+LOG="/tmp/studio-voice.log"
+
+case "${1:-bg}" in
+  stop)
+    pkill -f "$DIR/server.py" 2>/dev/null || true
+    echo "Studio Voice stopped."
+    exit 0
+    ;;
+  status)
+    if curl -sf --max-time 2 "$URL"; then
+      echo ""
+      exit 0
+    fi
+    echo "Studio Voice is not running."
+    exit 1
+    ;;
+  fg)
+    pkill -f "$DIR/server.py" 2>/dev/null || true
+    exec python3 "$DIR/server.py"
+    ;;
+  bg|start)
+    if curl -sf -o /dev/null --max-time 2 "$URL"; then
+      echo "Studio Voice already running on $URL"
+      exit 0
+    fi
+    nohup python3 "$DIR/server.py" >>"$LOG" 2>&1 &
+    sleep 1
+    if curl -sf --max-time 2 "$URL"; then
+      echo ""
+      exit 0
+    fi
+    echo "Studio Voice failed to start. Last lines of $LOG:"
+    tail -n 20 "$LOG"
+    exit 1
+    ;;
+  *)
+    echo "Usage: ./start.sh [start|bg|fg|stop|status]"
+    exit 2
+    ;;
+esac

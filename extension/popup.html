@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>Studio Voice</title>
+<style>
+  body {
+    width: 280px;
+    margin: 0;
+    padding: 14px;
+    background: #0b0b0c;
+    color: #eceae4;
+    font: 13px/1.4 -apple-system, BlinkMacSystemFont, "IBM Plex Sans", sans-serif;
+  }
+  .head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+  .title { font-weight: 600; font-size: 14px; }
+  .pill {
+    font: 500 10px/1 ui-monospace, Menlo, monospace;
+    padding: 3px 7px;
+    border-radius: 999px;
+    border: 1px solid rgba(10,186,181,0.45);
+    color: #2dd4bf;
+    background: rgba(10,186,181,0.12);
+  }
+  .pill.off { border-color: rgba(255,122,112,0.5); color: #ff7a70; background: rgba(255,122,112,0.12); }
+  .sec {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(236,234,228,0.12);
+  }
+  .lbl {
+    font: 500 10px/1 ui-monospace, Menlo, monospace;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: #8e8b84;
+    margin-bottom: 6px;
+  }
+  label.row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 4px 0;
+    cursor: pointer;
+  }
+  select {
+    width: 100%;
+    padding: 6px 8px;
+    background: #1c1c1f;
+    color: #eceae4;
+    border: 1px solid rgba(236,234,228,0.16);
+    border-radius: 6px;
+    font: 12px ui-monospace, Menlo, monospace;
+  }
+  .foot {
+    margin-top: 12px;
+    font: 10px/1.4 ui-monospace, Menlo, monospace;
+    color: #6a6761;
+  }
+</style>
+</head>
+<body>
+  <div class="head">
+    <span class="title">Studio Voice</span>
+    <span id="status" class="pill off">OFFLINE</span>
+  </div>
+  <div id="engine" class="foot" style="margin-top:0">Checking 127.0.0.1:7470…</div>
+
+  <div class="sec">
+    <div class="lbl">Voice</div>
+    <select id="voice"></select>
+  </div>
+
+  <div class="sec">
+    <div class="lbl">Enabled sites (100% offline voice)</div>
+    <div id="sites"></div>
+  </div>
+
+  <div class="foot">ON_DEVICE · LEFT_MACHINE: FALSE<br />Shortcuts: Alt+R read · Alt+P pause · Alt+S stop</div>
+  <script src="popup.js"></script>
+</body>
+</html>

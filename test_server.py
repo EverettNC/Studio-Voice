@@ -1,0 +1,93 @@
+import json
+import os
+import threading
+import unittest
+from http.server import ThreadingHTTPServer
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+import server
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+
+
+class StudioVoiceTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+
+    @classmethod
+    def tearDownClass(cls):
+        server.stop_audio()
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+
+    def test_clean_for_speech_strips_code_and_urls(self):
+        fence = "`" * 3
+        raw = f"Check https://example.com/a/b and {fence}python\nprint(1)\n{fence} **done**."
+        cleaned = server.clean_for_speech(raw)
+        self.assertNotIn("print(1)", cleaned)
+        self.assertNotIn("https://", cleaned)
+        self.assertIn("done", cleaned)
+
+    def test_chunk_sentences_respects_max_len(self):
+        text = "First sentence. Second sentence. Third sentence is a bit longer here."
+        chunks = server.chunk_sentences(text, max_len=35)
+        self.assertGreaterEqual(len(chunks), 2)
+        self.assertTrue(all(len(c) <= 40 for c in chunks))
+        self.assertEqual(server.chunk_sentences(""), [])
+
+    def test_health_reports_on_device_locality(self):
+        with urlopen(f"http://127.0.0.1:{self.port}/health") as res:
+            data = json.loads(res.read().decode("utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["version"], server.VERSION)
+        self.assertEqual(data["locality"], "ON_DEVICE")
+        self.assertIs(data["left_machine"], False)
+        self.assertIsInstance(data["voices"], list)
+
+    def test_voices_endpoint(self):
+        with urlopen(f"http://127.0.0.1:{self.port}/voices") as res:
+            data = json.loads(res.read().decode("utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertIsInstance(data["voices"], list)
+
+    def test_pause_and_stop_endpoints(self):
+        req = Request(f"http://127.0.0.1:{self.port}/pause", data=b"{}", method="POST")
+        with urlopen(req) as res:
+            self.assertTrue(json.loads(res.read().decode("utf-8"))["ok"])
+        req2 = Request(f"http://127.0.0.1:{self.port}/stop", data=b"{}", method="POST")
+        with urlopen(req2) as res2:
+            data = json.loads(res2.read().decode("utf-8"))
+        self.assertTrue(data["ok"])
+        self.assertFalse(data["playing"])
+
+    def test_speak_rejects_bad_json(self):
+        req = Request(
+            f"http://127.0.0.1:{self.port}/speak",
+            data=b"{bad",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(HTTPError) as ctx:
+            urlopen(req)
+        self.assertEqual(ctx.exception.code, 400)
+
+    def test_manifest_and_extension_files_are_valid(self):
+        manifest_path = os.path.join(BASE, "extension", "manifest.json")
+        with open(manifest_path, "r", encoding="utf-8") as f:
+            manifest = json.load(f)
+        self.assertEqual(manifest["manifest_version"], 3)
+        self.assertIn("http://127.0.0.1:7470/*", manifest["host_permissions"])
+        for icon in manifest["icons"].values():
+            self.assertTrue(os.path.exists(os.path.join(BASE, "extension", icon)), icon)
+        for js in ("content.js", "popup.js"):
+            with open(os.path.join(BASE, "extension", js), "r", encoding="utf-8") as f:
+                self.assertNotIn("innerHTML", f.read(), f"{js} must stay Trusted-Types clean")
+
+
+if __name__ == "__main__":
+    unittest.main()
