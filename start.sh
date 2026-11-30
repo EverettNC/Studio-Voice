@@ -3,6 +3,8 @@ set -eu
 DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
 URL="http://127.0.0.1:${STUDIO_VOICE_PORT:-7470}/health"
 LOG="/tmp/studio-voice.log"
+PY="$DIR/.venv/bin/python"
+[ -x "$PY" ] || PY="python3"
 
 case "${1:-bg}" in
   stop)
@@ -20,19 +22,23 @@ case "${1:-bg}" in
     ;;
   fg)
     pkill -f "$DIR/server.py" 2>/dev/null || true
-    exec python3 "$DIR/server.py"
+    exec "$PY" "$DIR/server.py"
     ;;
   bg|start)
     if curl -sf -o /dev/null --max-time 2 "$URL"; then
       echo "Studio Voice already running on $URL"
       exit 0
     fi
-    nohup python3 "$DIR/server.py" >>"$LOG" 2>&1 &
-    sleep 1
-    if curl -sf --max-time 2 "$URL"; then
-      echo ""
-      exit 0
-    fi
+    nohup "$PY" "$DIR/server.py" >>"$LOG" 2>&1 &
+    i=0
+    while [ "$i" -lt 15 ]; do
+      if curl -sf --max-time 2 "$URL"; then
+        echo ""
+        exit 0
+      fi
+      i=$((i + 1))
+      sleep 1
+    done
     echo "Studio Voice failed to start. Last lines of $LOG:"
     tail -n 20 "$LOG"
     exit 1

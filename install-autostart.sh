@@ -2,7 +2,8 @@
 set -eu
 DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
 PLIST="$HOME/Library/LaunchAgents/com.christmanai.studio-voice.plist"
-PY="$(command -v python3)"
+PY="$DIR/.venv/bin/python"
+[ -x "$PY" ] || PY="$(command -v python3)"
 mkdir -p "$HOME/Library/LaunchAgents"
 
 cat <<EOF > "$PLIST"

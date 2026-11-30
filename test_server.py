@@ -1,7 +1,10 @@
+import array
 import json
 import os
+import tempfile
 import threading
 import unittest
+import wave
 from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
@@ -25,13 +28,37 @@ class StudioVoiceTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
-    def test_clean_for_speech_strips_code_and_urls(self):
+    def test_clean_for_speech_normalizes_technical_prose(self):
         fence = "`" * 3
-        raw = f"Check https://example.com/a/b and {fence}python\nprint(1)\n{fence} **done**."
+        raw = f"ON_DEVICE — e.g. https://example.com/a {fence}python\nprint(1)\n{fence} 😊 done."
         cleaned = server.clean_for_speech(raw)
         self.assertNotIn("print(1)", cleaned)
         self.assertNotIn("https://", cleaned)
-        self.assertIn("done", cleaned)
+        self.assertNotIn("😊", cleaned)
+        self.assertIn("on device", cleaned)
+        self.assertIn("for example", cleaned)
+        self.assertIn("done.", cleaned)
+
+    def test_apply_studio_polish_adds_fade_and_breath_padding(self):
+        fd, path = tempfile.mkstemp(suffix=".wav")
+        os.close(fd)
+        try:
+            sr = 22050
+            raw = array.array("h", [12000] * 2205)  # 100ms constant signal
+            with wave.open(path, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(raw.tobytes())
+            server.apply_studio_polish(path, silence_sec=0.10)
+            with wave.open(path, "rb") as rf:
+                out = array.array("h")
+                out.frombytes(rf.readframes(rf.getnframes()))
+            self.assertGreater(len(out), 2205)
+            self.assertEqual(out[0], 0)
+            self.assertEqual(out[-1], 0)
+        finally:
+            os.remove(path)
 
     def test_chunk_sentences_respects_max_len(self):
         text = "First sentence. Second sentence. Third sentence is a bit longer here."
