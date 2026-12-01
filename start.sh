@@ -2,13 +2,25 @@
 set -eu
 DIR="$(CDPATH= cd "$(dirname "$0")" && pwd)"
 URL="http://127.0.0.1:${STUDIO_VOICE_PORT:-7470}/health"
+PIDFILE="/tmp/studio-voice.pid"
 LOG="/tmp/studio-voice.log"
 PY="$DIR/.venv/bin/python"
 [ -x "$PY" ] || PY="python3"
 
+stop_all() {
+  if [ -f "$PIDFILE" ]; then
+    OLD_PID="$(cat "$PIDFILE" 2>/dev/null || true)"
+    [ -n "$OLD_PID" ] && kill "$OLD_PID" 2>/dev/null || true
+    rm -f "$PIDFILE"
+  fi
+  pkill -f "studio-voice/server.py" 2>/dev/null || true
+  pkill -f "server.py" 2>/dev/null || true
+  sleep 0.3
+}
+
 case "${1:-bg}" in
   stop)
-    pkill -f "$DIR/server.py" 2>/dev/null || true
+    stop_all
     echo "Studio Voice stopped."
     exit 0
     ;;
@@ -21,7 +33,7 @@ case "${1:-bg}" in
     exit 1
     ;;
   fg)
-    pkill -f "$DIR/server.py" 2>/dev/null || true
+    stop_all
     exec "$PY" "$DIR/server.py"
     ;;
   bg|start)
@@ -30,6 +42,7 @@ case "${1:-bg}" in
       exit 0
     fi
     nohup "$PY" "$DIR/server.py" >>"$LOG" 2>&1 &
+    echo "$!" > "$PIDFILE"
     i=0
     while [ "$i" -lt 15 ]; do
       if curl -sf --max-time 2 "$URL"; then

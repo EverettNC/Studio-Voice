@@ -2,16 +2,9 @@
 """
 Studio Voice — 100% offline local neural TTS server on 127.0.0.1:7470.
 EXECUTION_LOCALITY: ON_DEVICE · LEFT_MACHINE: FALSE
-
-Audio polish:
-  - Keeps PiperVoice loaded warm in memory (zero per-sentence reload lag)
-  - Smooth prosody tuning (noise_scale=0.55, noise_w_scale=0.70)
-  - 12ms/18ms anti-click fades, gentle volume leveling, natural breath spacing
-  - Technical text normalizer (em-dashes, abbreviations, snake_case, emojis)
 """
 import array
 import glob
-import inspect
 import json
 import os
 import queue
@@ -26,20 +19,17 @@ import threading
 import wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1.0"
+from pronunciation import apply_pronunciation_rules
+
+VERSION = "1.2.0"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("STUDIO_VOICE_PORT", "7470"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(BASE_DIR, "voices")
 PIPER_BIN = os.path.join(BASE_DIR, ".venv", "bin", "piper")
 
-# Prosody tuning for smoother, warmer neural speech
-NOISE_SCALE = 0.55
-NOISE_W_SCALE = 0.70
-BASE_LENGTH_SCALE = 1.03
-
 lock = threading.Lock()
-model_lock = threading.Lock()
+synth_lock = threading.Lock()  # Serializes all Piper/espeak-ng calls (thread-safe!)
 loaded_models = {}
 current_gen = 0
 current_proc = None
@@ -47,20 +37,13 @@ is_playing = False
 is_paused = False
 preferred_voice = None
 preferred_speed = 1.0
-_cli_flags = None
 
 try:
     from piper.voice import PiperVoice  # type: ignore
-except Exception:
-    PiperVoice = None
-
-try:
     from piper.config import SynthesisConfig  # type: ignore
 except Exception:
-    try:
-        from piper import SynthesisConfig  # type: ignore
-    except Exception:
-        SynthesisConfig = None
+    PiperVoice = None
+    SynthesisConfig = None
 
 
 def list_piper_voices():
@@ -84,41 +67,12 @@ def resolve_piper_model(requested=None):
 
 
 def get_warm_piper_voice(model_path: str):
+    """Must be called while holding synth_lock."""
     if PiperVoice is None:
         return None
-    with model_lock:
-        if model_path not in loaded_models:
-            loaded_models[model_path] = PiperVoice.load(model_path)
-        return loaded_models[model_path]
-
-
-def detect_cli_flags():
-    global _cli_flags
-    if _cli_flags is not None:
-        return _cli_flags
-    flags = {"length": "", "noise": "", "noise_w": ""}
-    if os.path.exists(PIPER_BIN):
-        try:
-            out = subprocess.run(
-                [PIPER_BIN, "--help"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                timeout=5,
-            ).stdout
-            for key, hyphen, under in (
-                ("length", "--length-scale", "--length_scale"),
-                ("noise", "--noise-scale", "--noise_scale"),
-                ("noise_w", "--noise-w-scale", "--noise_w"),
-            ):
-                if hyphen in out:
-                    flags[key] = hyphen
-                elif under in out:
-                    flags[key] = under
-        except Exception:
-            pass
-    _cli_flags = flags
-    return flags
+    if model_path not in loaded_models:
+        loaded_models[model_path] = PiperVoice.load(model_path)
+    return loaded_models[model_path]
 
 
 def find_audio_player():
@@ -140,34 +94,7 @@ def active_engine():
 
 
 def clean_for_speech(text: str) -> str:
-    # Remove fenced code blocks
-    text = re.sub(r"\x60{3}[\s\S]*?\x60{3}", " ", text)
-    # Replace URLs and loopback addresses cleanly
-    text = re.sub(r"https?://127\.0\.0\.1:\d+\S*", "local server", text)
-    text = re.sub(r"https?://\S+", " ", text)
-    text = re.sub(r"\b127\.0\.0\.1(?::\d+)?\b", "localhost", text)
-    # Remove emojis & variation selectors so speech never glitches
-    text = re.sub(r"[\U0001F300-\U0001FAFF\u2600-\u27BF\uFE00-\uFE0F\u200D]", " ", text)
-    # Natural spoken pauses for dashes and separators
-    text = re.sub(r"\s*[—–]\s*", ", ", text)
-    text = re.sub(r"\s*[·•|]\s*", ", ", text)
-    # Expand common abbreviations
-    text = re.sub(r"\be\.g\.", "for example", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bi\.e\.", "that is", text, flags=re.IGNORECASE)
-    text = re.sub(r"\betc\.", "and so on", text, flags=re.IGNORECASE)
-    text = re.sub(r"\bvs\.", "versus", text, flags=re.IGNORECASE)
-    # Turn SNAKE_CASE into natural spoken words
-    text = re.sub(
-        r"\b[A-Z]{2,}_[A-Z0-9_]+\b",
-        lambda m: m.group(0).replace("_", " ").lower(),
-        text,
-    )
-    # Strip leftover markdown noise
-    text = re.sub(r"[\x60*_#>~]+", " ", text)
-    # Collapse duplicate punctuation and whitespace
-    text = re.sub(r",\s*,+", ", ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    return apply_pronunciation_rules(text)
 
 
 def chunk_sentences(text: str, max_len: int = 240):
@@ -177,7 +104,7 @@ def chunk_sentences(text: str, max_len: int = 240):
     chunks, buf = [], ""
     for s in sentences:
         s = s.strip()
-        if not s:
+        if not s or not re.search(r"[A-Za-z0-9]", s):
             continue
         if len(buf) + len(s) + 1 <= max_len:
             buf = f"{buf} {s}".strip()
@@ -202,8 +129,8 @@ def chunk_sentences(text: str, max_len: int = 240):
     return chunks
 
 
-def apply_studio_polish(wav_path: str, silence_sec: float = 0.14):
-    """Apply soft volume leveling, 12ms/18ms anti-click fades, and clean breath spacing."""
+def apply_studio_polish(wav_path: str, silence_sec: float = 0.16):
+    """Apply smooth anti-click fades and natural breath silence (Piper handles normalization)."""
     try:
         with wave.open(wav_path, "rb") as rf:
             params = rf.getparams()
@@ -218,20 +145,6 @@ def apply_studio_polish(wav_path: str, silence_sec: float = 0.14):
         if n == 0:
             return
 
-        # Gentle peak normalization to -1.5 dBFS (consistent across voices)
-        peak = max(abs(x) for x in samples)
-        if peak > 0:
-            gain = min(1.8, 27500.0 / peak)
-            if abs(gain - 1.0) > 0.03:
-                for i in range(n):
-                    val = int(samples[i] * gain)
-                    if val > 32767:
-                        val = 32767
-                    elif val < -32768:
-                        val = -32768
-                    samples[i] = val
-
-        # Smooth fade-in (12ms) and fade-out (18ms) to eliminate clicks/pops
         sr = params.framerate
         fade_in = min(n // 4, int(sr * 0.012))
         fade_out = min(n // 4, int(sr * 0.018))
@@ -241,7 +154,6 @@ def apply_studio_polish(wav_path: str, silence_sec: float = 0.14):
             idx = n - 1 - i
             samples[idx] = int(samples[idx] * (i / float(fade_out)))
 
-        # Natural breath silence between sentence chunks
         pad = int(sr * silence_sec)
         if pad > 0:
             samples.extend([0] * pad)
@@ -255,57 +167,32 @@ def apply_studio_polish(wav_path: str, silence_sec: float = 0.14):
         pass
 
 
-def build_syn_config(length_scale: float):
-    if SynthesisConfig is None:
-        return None
-    try:
-        sig = inspect.signature(SynthesisConfig)
-        kwargs = {}
-        if "length_scale" in sig.parameters:
-            kwargs["length_scale"] = length_scale
-        if "noise_scale" in sig.parameters:
-            kwargs["noise_scale"] = NOISE_SCALE
-        if "noise_w_scale" in sig.parameters:
-            kwargs["noise_w_scale"] = NOISE_W_SCALE
-        elif "noise_w" in sig.parameters:
-            kwargs["noise_w"] = NOISE_W_SCALE
-        return SynthesisConfig(**kwargs)
-    except Exception:
-        return None
-
-
 def synth_piper_wav(chunk: str, model_path: str, speed: float):
     fd, wav_path = tempfile.mkstemp(suffix=".wav", prefix="studio-voice-")
     os.close(fd)
-    length_scale = max(0.55, min(1.8, BASE_LENGTH_SCALE / speed))
+    length_scale = max(0.65, min(1.6, 1.0 / speed))
 
-    # Fast warm in-memory path
-    voice_obj = get_warm_piper_voice(model_path)
-    if voice_obj is not None and hasattr(voice_obj, "synthesize_wav"):
+    # Serialize ALL Piper/espeak-ng calls so concurrent requests never corrupt C state
+    if PiperVoice is not None:
         try:
-            syn_cfg = build_syn_config(length_scale)
-            sig = inspect.signature(voice_obj.synthesize_wav)
-            with wave.open(wav_path, "wb") as wf:
-                if syn_cfg is not None and "syn_config" in sig.parameters:
+            with synth_lock:
+                voice_obj = get_warm_piper_voice(model_path)
+                syn_cfg = (
+                    SynthesisConfig(length_scale=length_scale, normalize_audio=True)
+                    if SynthesisConfig is not None
+                    else None
+                )
+                with wave.open(wav_path, "wb") as wf:
                     voice_obj.synthesize_wav(chunk, wf, syn_config=syn_cfg)
-                else:
-                    voice_obj.synthesize_wav(chunk, wf)
             if os.path.getsize(wav_path) > 44:
                 apply_studio_polish(wav_path)
                 return wav_path
-        except Exception:
-            pass
+        except Exception as err:
+            print(f"[studio-voice] warm synth fallback: {err}", flush=True)
 
-    # Fallback to Piper CLI with smooth prosody flags
-    flags = detect_cli_flags()
     cmd = [PIPER_BIN, "--model", model_path, "--output_file", wav_path]
-    if flags["length"]:
-        cmd.extend([flags["length"], f"{length_scale:.3f}"])
-    if flags["noise"]:
-        cmd.extend([flags["noise"], f"{NOISE_SCALE:.3f}"])
-    if flags["noise_w"]:
-        cmd.extend([flags["noise_w"], f"{NOISE_W_SCALE:.3f}"])
-
+    if abs(speed - 1.0) > 0.01:
+        cmd.extend(["--length-scale", f"{length_scale:.3f}"])
     synth = subprocess.run(
         cmd,
         input=chunk.encode("utf-8"),
@@ -382,7 +269,7 @@ def speak_worker_piper(chunks, model: str, speed: float, my_gen: int):
     player = find_audio_player()
     if not player:
         return
-    audio_q: "queue.Queue[str | None]" = queue.Queue(maxsize=4)
+    audio_q: "queue.Queue[str | None]" = queue.Queue(maxsize=3)
 
     def producer():
         try:
@@ -574,13 +461,13 @@ def _handle_exit(_signum, _frame):
 if __name__ == "__main__":
     signal.signal(signal.SIGINT, _handle_exit)
     signal.signal(signal.SIGTERM, _handle_exit)
-    # Pre-warm the default Piper voice model on startup for instant first sentence
     default_model = resolve_piper_model()
     if default_model and PiperVoice is not None:
-        try:
-            get_warm_piper_voice(default_model)
-        except Exception:
-            pass
+        with synth_lock:
+            try:
+                get_warm_piper_voice(default_model)
+            except Exception as err:
+                print(f"[studio-voice] pre-warm skipped: {err}", flush=True)
     print(
         f"Studio Voice v{VERSION} listening on http://{HOST}:{PORT} "
         f"(engine: {active_engine()}, voices: {list_piper_voices()})",

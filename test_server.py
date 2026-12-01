@@ -9,6 +9,7 @@ from http.server import ThreadingHTTPServer
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import pronunciation
 import server
 
 BASE = os.path.dirname(os.path.abspath(__file__))
@@ -28,23 +29,33 @@ class StudioVoiceTests(unittest.TestCase):
         cls.httpd.shutdown()
         cls.httpd.server_close()
 
-    def test_clean_for_speech_normalizes_technical_prose(self):
-        fence = "`" * 3
-        raw = f"ON_DEVICE — e.g. https://example.com/a {fence}python\nprint(1)\n{fence} 😊 done."
-        cleaned = server.clean_for_speech(raw)
-        self.assertNotIn("print(1)", cleaned)
-        self.assertNotIn("https://", cleaned)
-        self.assertNotIn("😊", cleaned)
-        self.assertIn("on device", cleaned)
-        self.assertIn("for example", cleaned)
-        self.assertIn("done.", cleaned)
+    def test_pronunciation_rulings_tcap_v_0020(self):
+        # misread -> always misred
+        self.assertIn("misred", pronunciation.apply_pronunciation_rules("Do not misread that."))
+        # past-tense read -> red; imperative stays read
+        self.assertEqual(
+            pronunciation.apply_pronunciation_rules("Vault read. I have read it."),
+            "Vault red. I have red it.",
+        )
+        self.assertIn("to read the vault", pronunciation.apply_pronunciation_rules("Go to read the vault."))
+        # dashes become real stops, not accelerating clauses
+        self.assertEqual(
+            pronunciation.apply_pronunciation_rules("Short sentence — next sentence."),
+            "Short sentence. next sentence.",
+        )
+        # versions and technical prose
+        out = pronunciation.apply_pronunciation_rules("ON_DEVICE v1.2.0 — e.g. 😊 done.")
+        self.assertIn("on device", out)
+        self.assertIn("version 1 point 2", out)
+        self.assertIn("for example", out)
+        self.assertNotIn("😊", out)
 
     def test_apply_studio_polish_adds_fade_and_breath_padding(self):
         fd, path = tempfile.mkstemp(suffix=".wav")
         os.close(fd)
         try:
             sr = 22050
-            raw = array.array("h", [12000] * 2205)  # 100ms constant signal
+            raw = array.array("h", [12000] * 2205)
             with wave.open(path, "wb") as wf:
                 wf.setnchannels(1)
                 wf.setsampwidth(2)
