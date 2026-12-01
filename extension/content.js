@@ -16,7 +16,7 @@
     SITE_SELECTORS[HOST] ||
     'ms-chat-turn .chat-turn-container.model, [data-message-author-role="assistant"], .font-claude-message';
 
-  const STRIP_SELECTORS = [
+  const EXCLUDE_ANCESTOR = [
     "pre",
     "code",
     "ms-code-block",
@@ -26,16 +26,15 @@
     "mat-expansion-panel",
     "details",
     "button",
-    "mat-icon",
-    "svg",
-    "script",
-    "style",
+    "nav",
+    "footer",
     ".turn-footer",
     "ms-chat-turn-options",
     ".disclaimer",
     ".sv-msg-controls",
   ].join(", ");
 
+  const INLINE_STRIP = "pre, code, button, mat-icon, svg, script, style, .sv-msg-controls";
   const SPEEDS = [0.9, 1.0, 1.15, 1.3];
 
   let siteEnabled = true;
@@ -87,12 +86,31 @@
     }
   }
 
+  /**
+   * Allowlist prose extractor: only reads real paragraphs, headings, and list
+   * items that are NOT inside code blocks, thinking panels, or UI chrome.
+   */
   function extractCleanText(el) {
     if (!el) return "";
     try {
-      const clone = el.cloneNode(true);
-      clone.querySelectorAll(STRIP_SELECTORS).forEach((n) => n.remove());
-      return (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+      const blocks = Array.from(el.querySelectorAll("p, li, h1, h2, h3, h4, blockquote"));
+      const kept = blocks.filter((node) => {
+        if (node.closest(EXCLUDE_ANCESTOR)) return false;
+        // Avoid double-reading a <p> nested inside an <li> or <blockquote> already kept
+        return !blocks.some((other) => other !== node && other.contains(node) && !other.closest(EXCLUDE_ANCESTOR));
+      });
+
+      const pieces = [];
+      for (const node of kept) {
+        const clone = node.cloneNode(true);
+        clone.querySelectorAll(INLINE_STRIP).forEach((n) => n.remove());
+        const txt = (clone.innerText || clone.textContent || "").replace(/\s+/g, " ").trim();
+        if (!txt) continue;
+        // Skip Google disclaimer boilerplate
+        if (/^google ai models may make mistakes/i.test(txt)) continue;
+        pieces.push(/[.!?]$/.test(txt) ? txt : `${txt}.`);
+      }
+      return pieces.join(" ").trim();
     } catch {
       return "";
     }
@@ -191,7 +209,6 @@
     }
   }
 
-  // Floating bar (positioned slightly above bottom-right so it stays clear of Run buttons; draggable)
   const bar = document.createElement("div");
   bar.id = "studio-voice-bar";
   bar.style.cssText = [
@@ -297,7 +314,6 @@
     });
   }
 
-  // Smooth drag support via grip
   let dragOffset = null;
   grip.addEventListener("pointerdown", (e) => {
     const rect = bar.getBoundingClientRect();

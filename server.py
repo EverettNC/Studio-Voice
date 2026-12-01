@@ -21,15 +21,16 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from pronunciation import apply_pronunciation_rules
 
-VERSION = "1.2.0"
+VERSION = "1.2.1"
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("STUDIO_VOICE_PORT", "7470"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(BASE_DIR, "voices")
 PIPER_BIN = os.path.join(BASE_DIR, ".venv", "bin", "piper")
+BASE_LENGTH_SCALE = 1.06
 
 lock = threading.Lock()
-synth_lock = threading.Lock()  # Serializes all Piper/espeak-ng calls (thread-safe!)
+synth_lock = threading.Lock()
 loaded_models = {}
 current_gen = 0
 current_proc = None
@@ -67,7 +68,6 @@ def resolve_piper_model(requested=None):
 
 
 def get_warm_piper_voice(model_path: str):
-    """Must be called while holding synth_lock."""
     if PiperVoice is None:
         return None
     if model_path not in loaded_models:
@@ -97,7 +97,7 @@ def clean_for_speech(text: str) -> str:
     return apply_pronunciation_rules(text)
 
 
-def chunk_sentences(text: str, max_len: int = 240):
+def chunk_sentences(text: str, max_len: int = 420):
     if not text or not text.strip():
         return []
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
@@ -129,8 +129,8 @@ def chunk_sentences(text: str, max_len: int = 240):
     return chunks
 
 
-def apply_studio_polish(wav_path: str, silence_sec: float = 0.16):
-    """Apply smooth anti-click fades and natural breath silence (Piper handles normalization)."""
+def apply_studio_polish(wav_path: str, lead_sec: float = 0.0, silence_sec: float = 0.16):
+    """Apply leading wake-up silence (chunk 0), anti-click fades, and breath spacing."""
     try:
         with wave.open(wav_path, "rb") as rf:
             params = rf.getparams()
@@ -154,25 +154,28 @@ def apply_studio_polish(wav_path: str, silence_sec: float = 0.16):
             idx = n - 1 - i
             samples[idx] = int(samples[idx] * (i / float(fade_out)))
 
-        pad = int(sr * silence_sec)
-        if pad > 0:
-            samples.extend([0] * pad)
+        out = array.array("h")
+        if lead_sec > 0:
+            out.extend([0] * int(sr * lead_sec))
+        out.extend(samples)
+        if silence_sec > 0:
+            out.extend([0] * int(sr * silence_sec))
 
         with wave.open(wav_path, "wb") as wf:
             wf.setnchannels(params.nchannels)
             wf.setsampwidth(params.sampwidth)
             wf.setframerate(params.framerate)
-            wf.writeframes(samples.tobytes())
+            wf.writeframes(out.tobytes())
     except Exception:
         pass
 
 
-def synth_piper_wav(chunk: str, model_path: str, speed: float):
+def synth_piper_wav(chunk: str, model_path: str, speed: float, is_first: bool = False):
     fd, wav_path = tempfile.mkstemp(suffix=".wav", prefix="studio-voice-")
     os.close(fd)
-    length_scale = max(0.65, min(1.6, 1.0 / speed))
+    length_scale = max(0.70, min(1.6, BASE_LENGTH_SCALE / speed))
+    lead = 0.24 if is_first else 0.0
 
-    # Serialize ALL Piper/espeak-ng calls so concurrent requests never corrupt C state
     if PiperVoice is not None:
         try:
             with synth_lock:
@@ -185,14 +188,12 @@ def synth_piper_wav(chunk: str, model_path: str, speed: float):
                 with wave.open(wav_path, "wb") as wf:
                     voice_obj.synthesize_wav(chunk, wf, syn_config=syn_cfg)
             if os.path.getsize(wav_path) > 44:
-                apply_studio_polish(wav_path)
+                apply_studio_polish(wav_path, lead_sec=lead)
                 return wav_path
         except Exception as err:
             print(f"[studio-voice] warm synth fallback: {err}", flush=True)
 
-    cmd = [PIPER_BIN, "--model", model_path, "--output_file", wav_path]
-    if abs(speed - 1.0) > 0.01:
-        cmd.extend(["--length-scale", f"{length_scale:.3f}"])
+    cmd = [PIPER_BIN, "--model", model_path, "--output_file", wav_path, "--length-scale", f"{length_scale:.3f}"]
     synth = subprocess.run(
         cmd,
         input=chunk.encode("utf-8"),
@@ -205,7 +206,7 @@ def synth_piper_wav(chunk: str, model_path: str, speed: float):
         except OSError:
             pass
         return None
-    apply_studio_polish(wav_path)
+    apply_studio_polish(wav_path, lead_sec=lead)
     return wav_path
 
 
@@ -273,11 +274,11 @@ def speak_worker_piper(chunks, model: str, speed: float, my_gen: int):
 
     def producer():
         try:
-            for chunk in chunks:
+            for idx, chunk in enumerate(chunks):
                 with lock:
                     if current_gen != my_gen:
                         return
-                wav_path = synth_piper_wav(chunk, model, speed)
+                wav_path = synth_piper_wav(chunk, model, speed, is_first=(idx == 0))
                 if not wav_path:
                     continue
                 with lock:
@@ -351,6 +352,7 @@ def start_speaking(text: str, voice=None, speed=None):
     cleaned = clean_for_speech(text)
     if not cleaned:
         return
+    print(f"[speak] {cleaned[:260]}", flush=True)
     if voice:
         preferred_voice = voice
     if speed is not None:
