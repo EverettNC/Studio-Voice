@@ -27,7 +27,7 @@ PORT = int(os.environ.get("STUDIO_VOICE_PORT", "7470"))
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 VOICES_DIR = os.path.join(BASE_DIR, "voices")
 PIPER_BIN = os.path.join(BASE_DIR, ".venv", "bin", "piper")
-BASE_LENGTH_SCALE = 1.06
+BASE_LENGTH_SCALE = 1.24
 
 lock = threading.Lock()
 synth_lock = threading.Lock()
@@ -97,7 +97,7 @@ def clean_for_speech(text: str) -> str:
     return apply_pronunciation_rules(text)
 
 
-def chunk_sentences(text: str, max_len: int = 420):
+def chunk_sentences(text: str, max_len: int = 320):
     if not text or not text.strip():
         return []
     sentences = re.split(r"(?<=[.!?])\s+", text.strip())
@@ -129,7 +129,7 @@ def chunk_sentences(text: str, max_len: int = 420):
     return chunks
 
 
-def apply_studio_polish(wav_path: str, lead_sec: float = 0.0, silence_sec: float = 0.16):
+def apply_studio_polish(wav_path: str, lead_sec: float = 0.0, silence_sec: float = 0.28):
     """Apply leading wake-up silence (chunk 0), anti-click fades, and breath spacing."""
     try:
         with wave.open(wav_path, "rb") as rf:
@@ -181,7 +181,7 @@ def synth_piper_wav(chunk: str, model_path: str, speed: float, is_first: bool = 
             with synth_lock:
                 voice_obj = get_warm_piper_voice(model_path)
                 syn_cfg = (
-                    SynthesisConfig(length_scale=length_scale, normalize_audio=True)
+                    SynthesisConfig(length_scale=length_scale, noise_scale=0.45, noise_w_scale=0.60, normalize_audio=True)
                     if SynthesisConfig is not None
                     else None
                 )
