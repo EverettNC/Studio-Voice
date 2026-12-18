@@ -31,7 +31,7 @@
         "https://claude.ai/*",
         "https://chatgpt.com/*",
         "https://gemini.google.com/*",
-        "https://www.perplexity.ai/*"
+        "https://www.perplexity.ai/*",
         "<all_urls>"
       ],
       "js": ["content.js"],
