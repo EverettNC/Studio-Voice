@@ -2,14 +2,17 @@
   "manifest_version": 3,
   "name": "Studio Voice — On-Device Reader",
   "version": "1.0.0",
-  "description": "100% offline neural voice reader for Google AI Studio, Claude, ChatGPT, Gemini, and Perplexity via 127.0.0.1:7470.",
+  "description": "100% offline neural voice reader for Google AI Studio, Claude, ChatGPT, Gemini, Perplexity, and Awarenistic cards.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "permissions": ["storage"],
-  "host_permissions": ["http://127.0.0.1:7470/*"],
+  "host_permissions": [
+    "http://127.0.0.1:7470/*",
+    "http://127.0.0.1:3600/*"
+  ],
   "action": {
     "default_title": "Studio Voice (On-Device)",
     "default_icon": {

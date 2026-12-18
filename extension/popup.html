@@ -5,7 +5,7 @@
 <title>Studio Voice</title>
 <style>
   body {
-    width: 280px;
+    width: 290px;
     margin: 0;
     padding: 14px;
     background: #0b0b0c;
@@ -42,8 +42,9 @@
     padding: 4px 0;
     cursor: pointer;
   }
-  select {
+  select, input[type="text"] {
     width: 100%;
+    box-sizing: border-box;
     padding: 6px 8px;
     background: #1c1c1f;
     color: #eceae4;
@@ -51,6 +52,18 @@
     border-radius: 6px;
     font: 12px ui-monospace, Menlo, monospace;
   }
+  button {
+    margin-top: 8px;
+    width: 100%;
+    padding: 7px 10px;
+    background: #162626;
+    color: #2dd4bf;
+    border: 1px solid rgba(10,186,181,0.45);
+    border-radius: 6px;
+    font: 600 11px/1 ui-monospace, Menlo, monospace;
+    cursor: pointer;
+  }
+  button:hover { border-color: #2dd4bf; }
   .foot {
     margin-top: 12px;
     font: 10px/1.4 ui-monospace, Menlo, monospace;
@@ -68,6 +81,13 @@
   <div class="sec">
     <div class="lbl">Voice</div>
     <select id="voice"></select>
+  </div>
+
+  <div class="sec">
+    <div class="lbl">Awarenistic Card Reader (127.0.0.1:3600)</div>
+    <input id="who" type="text" placeholder="Sender name, phone, or email…" />
+    <button id="read-card" type="button">Read Card Aloud</button>
+    <div id="card-status" class="foot">Offline voice only · never sends automatically</div>
   </div>
 
   <div class="sec">
