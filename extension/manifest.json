@@ -32,6 +32,7 @@
         "https://chatgpt.com/*",
         "https://gemini.google.com/*",
         "https://www.perplexity.ai/*"
+        "<all_urls>"
       ],
       "js": ["content.js"],
       "run_at": "document_idle"
